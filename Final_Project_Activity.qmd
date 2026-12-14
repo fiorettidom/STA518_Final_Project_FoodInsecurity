@@ -1,0 +1,1023 @@
+---
+title: "Analysis of Food Programs & Food Insecurity"
+author: "Dominic Fioretti"
+format: html
+embed-resources: true
+editor: visual
+execute:
+  echo: false
+---
+
+```{r}
+#Install these packages if needed
+# install.packages(c("tidyverse", "readxl", "mice", "naniar", "skimr", "knitr", "gt", "gtExtras", "corrr", "ggfortify", "broom", "car", "GGally", "gtsummary", "flextable", "elections", "readr"))
+```
+
+```{r}
+#| label: setup
+#| message: false
+#| warning: false
+#Load relevant libraries
+library(tidyverse)
+library(readxl)
+library(mice)
+library(naniar)
+library(skimr)
+library(knitr)
+library(gt)
+library(gtExtras)
+library(corrr)
+library(ggfortify)
+library(broom)
+library(car)
+library(GGally)
+library(gtsummary)
+library(MSMU)
+library(flextable)
+library(elections)
+library(readr)
+
+theme_set(theme_bw())
+source("https://raw.githubusercontent.com/dilernia/DSA220/main/Functions/vif_plot.R")
+```
+
+## 1. Data Dictionaries
+
+### USDA Historical SNAP Retailer Locations:
+
+https://fns-prod.azureedge.us/snap/retailer-locator/data
+
+```{r}
+#| message: false
+#| warning: false
+snap_dictionary <- tibble(
+  Variable = c(
+    "Store_Type",
+    "State",
+    "County",
+    "Authorization_Date",
+    "End_Date"
+  ),
+  Description = c(
+    "USDA retail classification (e.g., Convenience Store, Supermarket, Super Store, Medium/Large Grocery Store, Combination Grocery/Other)",
+    "Two-letter U.S. state or territory postal abbreviation (e.g., AK)",
+    "County or borough name where the store is located",
+    "Date the store was officially authorized to accept SNAP benefits (MM/DD/YYYY)",
+    "Date the store's SNAP authorization ended or was deauthorized (MM/DD/YYYY; blank if still active)"
+  )
+)
+
+flextable::flextable(snap_dictionary) |>
+  flextable::autofit()
+```
+
+### Historical County Level Census Data:
+
+https://www.census.gov/
+
+```{r}
+#| message: false
+#| warning: false
+census_dictionary <- tibble(
+  Variable = c(
+    "geoid",
+    "county_state",
+    "year",
+    "population",
+    "prop_poverty"
+  ),
+  Description = c(
+    "Geographic region ID with the first 2 digits being the state FIPS code and the last 3 digits the county FIPS code",
+    "Geographic region (county and state name)",
+    "Census survey year (2009–2024)",
+    "Total county population",
+    "Proportion of people 25 and older living in poverty, defined by the Census Bureau as having an income below the poverty threshold for their family size"
+  )
+)
+
+flextable::flextable(census_dictionary) |>
+  flextable::autofit()
+```
+
+### USDA Food Environment Atlas:
+
+https://www.ers.usda.gov/data-products/food-environment-atlas
+
+```{r}
+#| message: false
+#| warning: false
+food_env_dictionary <- tibble(
+  Variable = c(
+    "FIPS",
+    "State",
+    "County",
+    "CH_FOODINSEC_20_23",
+    "CH_VLFOODSEC_20_23",
+    "CONVS20",
+    "CONVSPTH20",
+    "DS20",
+    "DSPTH20",
+    "FOOD_BANKS21",
+    "FOODINSEC_18_20",
+    "FOODINSEC_21_23",
+    "GROC20",
+    "GROCPTH20",
+    "PCT_SBP21",
+    "PCT_SFSP21",
+    "PCT_SNAP22",
+    "SNAPSPTH23",
+    "SPECS20",
+    "SPECSPTH20",
+    "SUPERC20",
+    "SUPERCPTH20"
+  ),
+  Description = c(
+    "Five-digit state and county Federal Information Processing Standards (FIPS) code used to merge Atlas sheets and Census data",
+    "Two-letter U.S. state postal abbreviation",
+    "County or borough name",
+    "Household food insecurity (change %), 2018-20 to 2021-23* (Percentage points)",
+    "Household very low food security (change %), 2018-20 to 2021-23* (Percentage points)",
+    "Convenience stores, 2020 (Count)",
+    "Convenience stores/1,000 pop, 2020 (# per 1,000 pop)",
+    "Dollar stores, 2020 (Count)",
+    "Dollar stores/1,000 pop, 2020 (# per 1,000 pop)",
+    "Food Banks, 2021 (Count)",
+    "Household food insecurity (%, three-year average), 2018-20* (Percent)",
+    "Household food insecurity (%, three-year average), 2021-23* (Percent)",
+    "Grocery stores, 2020 (Count)",
+    "Grocery stores/1,000 pop, 2020 (# per 1,000 pop)",
+    "School Breakfast Program participants (% children), 2021* (Percent)",
+    "Summer Food Service Program participants (% children), 2021* (Percent)",
+    "SNAP participants (% pop), 2022* (Percent)",
+    "SNAP-authorized stores/1,000 pop, 2023 (# per 1,000 pop)",
+    "Specialized food stores, 2020 (Count)",
+    "Specialized food stores/1,000 pop, 2020 (# per 1,000 pop)",
+    "Supercenters & club stores, 2020 (Count)",
+    "Supercenters & club stores/1,000 pop, 2020 (# per 1,000 pop)"
+  )
+)
+
+flextable::flextable(food_env_dictionary) |>
+  flextable::autofit()
+```
+
+## 2. Data Cleaning
+
+#### The following steps were taken to clean and prepare the data for analysis. For a more detailed description of the process, please refer to the accompanying code files.
+
+##### Historical SNAP Retailer Locator Data
+
+- State and county names were standardized (trimmed, capitalized, and county suffixes removed).
+- Authorization and end dates were converted to date variables to simplify filtering, calculations, and analysis.
+- Census regions were assigned based on state abbreviations to support regional analyses.
+- Records with missing regional information were removed.
+
+```{r}
+#| message: false
+#| warning: false
+Historical_SNAP_Retailer_Locator_Data_2005_2025 <- read_csv(
+  "~/FinalProject_Historical SNAP Retailer Locator Data 2005-2025.csv"
+) |>
+  mutate(
+    State_Clean  = toupper(str_trim(State)),
+    County_Clean = str_remove(toupper(str_trim(County)), " COUNTY$"),
+    Region       = as.character(state.region[match(State_Clean, state.abb)]),
+    auth_dt      = mdy(Authorization_Date),
+    end_dt       = mdy(End_Date),
+    auth_yr      = year(auth_dt),
+    close_yr     = year(end_dt)
+  ) |>
+  filter(!is.na(Region))
+```
+
+##### County-Level Census Data
+
+- Combined county and state values were separated into individual variables.
+- FIPS codes were standardized to five-character strings using leading zeros where necessary.
+- State names were converted to standard state abbreviations.
+- County names were standardized (trimmed, capitalized, and county suffixes removed).
+- Census regions were assigned based on state abbreviations.
+
+```{r}
+#| message: false
+#| warning: false
+# 2. Load and clean Census data
+census_data_county_2009_2024 <- read_csv("~/FinalProject_census_data_county_2009-2024.csv") |>
+  separate(
+    county_state,
+    into = c("county", "state"),
+    sep = ", "
+  ) |>
+  mutate(
+    geoid        = str_pad(as.character(geoid), width = 5, pad = "0"),
+    State_Clean  = state.abb[match(str_trim(state), state.name)],
+    County_Clean = str_remove(toupper(str_trim(county)), " COUNTY$"),
+    Region       = as.character(state.region[match(State_Clean, state.abb)])
+  )
+```
+
+##### USDA Food Environment Atlas
+
+- Data from the sheets ACCESS, STORES, ASSISTANCE, and INSECURITY were merged using county FIPS codes.
+- Invalid values were converted to missing values (NA).
+- State and county names were standardized.
+- Census regions were assigned based on state abbreviations.
+
+```{r}
+#| message: false
+#| warning: false
+atlas_path <- "~/FinalProject_2025-food-environment-atlas-data.xlsx"
+
+access     <- read_excel(atlas_path, sheet = "ACCESS", skip = 1)
+stores     <- read_excel(atlas_path, sheet = "STORES", skip = 1)
+assistance <- read_excel(atlas_path, sheet = "ASSISTANCE", skip = 1)
+insecurity <- read_excel(atlas_path, sheet = "INSECURITY", skip = 1)
+
+county_data_food_environment <- access |>
+  full_join(insecurity, by = "FIPS") |>
+  full_join(stores, by = "FIPS") |>
+  full_join(assistance, by = "FIPS") |>
+  mutate(
+    across(where(is.numeric), ~ ifelse(.x < -100, NA, .x)),
+    State_Clean    = toupper(str_trim(State.x)),
+    County_Clean   = str_remove(toupper(str_trim(County.x)), " COUNTY$"),
+    Region         = as.character(state.region[match(State_Clean, state.abb)]),
+    county_density = rowSums(pick(GROCPTH20, SUPERCPTH20, CONVSPTH20, SPECSPTH20, DSPTH20), na.rm = TRUE)
+  )
+
+states_lookup <- tibble(
+  State_Clean = state.abb,
+  Region      = as.character(state.region)
+)
+```
+
+## 3. Exploratory Data Analysis
+
+### Missingness in the data
+
+To explore the missing values in greater detail, please refer to the code file rather than the report. For a brief summary:
+
+- **Food insecurity & environment data:** Overall completeness is pretty good, though store variables can struggle because some areas may not have any or enough stores per 1k people.
+- **County Level Census data:** Virtually no missingness issues within this data set.
+- **SNAP retailer data:** The main missing value is in the end date, which makes sense since locations that haven't closed do not have an end date.
+
+```{r}
+#| message: false
+#| warning: false
+#| include: false
+
+county_data_food_environment_sub <- county_data_food_environment |>
+  select(any_of(food_env_dictionary$Variable))
+
+skim(county_data_food_environment_sub) 
+```
+
+```{r}
+#| message: false
+#| warning: false
+#| include: false
+
+census_data_sub <- census_data_county_2009_2024 |>
+  select(any_of(census_dictionary$Variable))
+
+skim(census_data_sub)
+```
+
+```{r}
+#| message: false
+#| warning: false
+#| include: false
+snap_data_sub <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  select(any_of(snap_dictionary$Variable))
+
+skim(snap_data_sub)
+```
+
+------------------------------------------------------------------------
+
+### Poverty and Food Insecurity
+
+- The South has the highest SNAP retailer density, with 10.12 SNAP stores per 10K residents.
+- Regions with higher SNAP retailer density tend to exhibit higher rates of food insecurity and poverty. Although a lower level geographic view could be more valuable given that the difference between those metrics across regions isn't as drastic as I thought.
+- Variation in poverty and food insecurity rates is greatest in the South, with standard deviations of 2.8% and 2.6%, respectively.
+
+```{r}
+#| label: tbl-snap-region
+#| tbl-cap: "Summary statistics of SNAP retailers, poverty rates, and food insecurity across U.S. regions."
+
+snap_by_state <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(
+    auth_dt <= as.Date("2020-12-31"),
+    is.na(end_dt) | end_dt >= as.Date("2018-01-01")
+  ) |>
+  count(State_Clean, name = "total_snap_stores")
+
+atlas_by_state <- county_data_food_environment |>
+  group_by(State_Clean) |>
+  summarise(
+    food_insec_pct    = first(na.omit(FOODINSEC_21_23)),
+    snap_per_1k_atlas = mean(SNAPSPTH23, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+census_by_state <- census_data_county_2009_2024 |>
+  filter(year == max(year, na.rm = TRUE)) |>
+  group_by(State_Clean) |>
+  summarise(
+    state_pop   = sum(population, na.rm = TRUE),
+    poverty_pct = weighted.mean(prop_poverty * 100, w = population, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+states_lookup |>
+  left_join(snap_by_state, by = "State_Clean") |>
+  left_join(census_by_state, by = "State_Clean") |>
+  left_join(atlas_by_state, by = "State_Clean") |>
+  group_by(Region) |>
+  summarise(
+    States         = n(),
+    Total_SNAP     = sum(total_snap_stores, na.rm = TRUE),
+    Region_Pop     = sum(state_pop, na.rm = TRUE),
+    SNAP_per_10k   = (Total_SNAP / Region_Pop) * 10000,
+    Poverty_Mean   = mean(poverty_pct, na.rm = TRUE),
+    Poverty_SD     = sd(poverty_pct, na.rm = TRUE),
+    FoodInsec_Mean = mean(food_insec_pct, na.rm = TRUE),
+    FoodInsec_SD   = sd(food_insec_pct, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  select(-Region_Pop) |>
+  arrange(desc(Total_SNAP)) |>
+  gt() |>
+  cols_label(
+    States         = "States (n)",
+    Total_SNAP     = "Total SNAP Stores",
+    SNAP_per_10k   = "SNAP Stores / 10k",
+    Poverty_Mean   = "Poverty % (Mean)",
+    Poverty_SD     = "Poverty % (SD)",
+    FoodInsec_Mean = "Food Insec. % (Mean)",
+    FoodInsec_SD   = "Food Insec. % (SD)"
+  ) |>
+  fmt_percent(
+    columns      = c(Poverty_Mean, Poverty_SD, FoodInsec_Mean, FoodInsec_SD),
+    scale_values = FALSE,
+    decimals     = 1
+  ) |>
+  fmt_number(columns = Total_SNAP, decimals = 0) |>
+  fmt_number(columns = SNAP_per_10k, decimals = 2) |>
+  tab_style(
+    style     = cell_text(whitespace = "nowrap"),
+    locations = cells_body()
+  ) |>
+  tab_options(
+    table.width     = gt::pct(100),
+    table.font.size = px(13))
+  
+```
+
+```{r}
+#| label: fig-food-insec-region
+#| fig-cap: "Distribution of household food insecurity rates across U.S. regions."
+county_data_food_environment |>
+  filter(!is.na(Region), !is.na(FOODINSEC_21_23)) |>
+  mutate(Region = factor(Region, levels = c("North Central", "Northeast", "West", "South"))) |>
+  ggplot(aes(x = Region, y = FOODINSEC_21_23, fill = Region)) +
+  geom_boxplot(width = 0.45, alpha = 0.75, outlier.shape = NA, color = "gray20") +
+  scale_fill_viridis_d() +
+  labs(
+    title    = "Food Insecurity by Region",
+    x        = "U.S. Region",
+    y        = "Food Insecurity Rate (%)",
+    caption  = "Source: USDA Food Environment Atlas"
+  ) +
+  theme_bw(base_size = 14) +
+  theme(legend.position = "none")
+```
+
+------------------------------------------------------------------------
+
+### Store Density
+
+- **Although the South and Northeast have similar levels of food retailer availability, the regional store make up differs.**
+
+  - The South relies more heavily on convenience and dollar stores
+
+  - The Northeast has a greater proportion of grocery and specialized food store
+
+```{r}
+#| label: tbl-store-dense
+#| tbl-cap: "Food retailer density and percentage breakdown by store type across U.S. regions in 2020."
+county_data_food_environment |>
+  filter(!is.na(Region)) |>
+  group_by(Region) |>
+  summarise(
+    Counties     = n(),
+    Density_Mean = mean(county_density, na.rm = TRUE),
+    groc_n       = sum(GROC20, na.rm = TRUE),
+    superc_n     = sum(SUPERC20, na.rm = TRUE),
+    conv_n       = sum(CONVS20, na.rm = TRUE),
+    dollar_n     = sum(DS20, na.rm = TRUE),
+    spec_n       = sum(SPECS20, na.rm = TRUE),
+    Total_Stores = groc_n + superc_n + conv_n + dollar_n + spec_n,
+    Grocery_Pct  = (groc_n   / Total_Stores) * 100,
+    Superc_Pct   = (superc_n / Total_Stores) * 100,
+    Conv_Pct     = (conv_n   / Total_Stores) * 100,
+    Dollar_Pct   = (dollar_n / Total_Stores) * 100,
+    Spec_Pct     = (spec_n   / Total_Stores) * 100,
+    Total_Pct    = Grocery_Pct + Superc_Pct + Conv_Pct + Dollar_Pct + Spec_Pct,
+    .groups = "drop"
+  ) |>
+  select(Region, Counties, Density_Mean, Grocery_Pct, Superc_Pct, Conv_Pct, Dollar_Pct, Spec_Pct, Total_Pct) |>
+  arrange(desc(Density_Mean)) |>
+  gt() |>
+  cols_label(
+    Density_Mean = "Stores / 1k Pop.",
+    Grocery_Pct  = "% Grocery",
+    Superc_Pct   = "% Supercenters",
+    Conv_Pct     = "% Convenience",
+    Dollar_Pct   = "% Dollar Stores",
+    Spec_Pct     = "% Specialized",
+    Total_Pct    = "% Total"
+  ) |>
+  fmt_percent(columns = ends_with("_Pct"), scale_values = FALSE, decimals = 1) |>
+ tab_style(
+    style     = cell_text(whitespace = "nowrap"),
+    locations = list(cells_column_labels(), cells_body())
+  ) |>
+  tab_options(
+  table.width     = gt::pct(100),
+  table.font.size = px(13)
+)
+```
+
+```{r}
+#| label: fig-store-share-region
+#| fig-cap: "Percentage share of food retail stores by store format across U.S. regions in 2020."
+store_summary <- county_data_food_environment |>
+  filter(!is.na(Region)) |>
+  group_by(Region) |>
+  summarise(
+    Grocery         = sum(GROC20, na.rm = TRUE),
+    Specialized     = sum(SPECS20, na.rm = TRUE),
+    Supercenters    = sum(SUPERC20, na.rm = TRUE),
+    Convenience     = sum(CONVS20, na.rm = TRUE),
+    `Dollar Stores` = sum(DS20, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  pivot_longer(-Region, names_to = "Store_Format", values_to = "Count") |>
+  group_by(Region) |>
+  mutate(
+    Pct        = (Count / sum(Count)) * 100,
+    Bar_Label  = ifelse(Pct >= 6, paste0(round(Pct), "%"), "")
+  ) |>
+  ungroup() |>
+  mutate(
+    Store_Format = factor(
+      Store_Format,
+      levels = c("Supercenters", "Grocery","Specialized","Dollar Stores","Convenience"    )
+    ),
+    Region = factor(Region, levels = c("Northeast","West",  "North Central", "South"))
+  )
+
+ggplot(store_summary, aes(x = Pct, y = Region, fill = Store_Format)) +
+  geom_col(width = 0.7, color = "white") +
+  geom_text(
+    aes(label = Bar_Label),
+    position = position_stack(vjust = 0.5),
+    color = "white",
+    fontface = "bold",
+    size = 3
+  ) +
+  scale_fill_viridis_d(end = .5) +
+  labs(
+    title    = "Retail Landscape by Region",
+    x        = "Share of Total Food Stores (%)",
+    fill     = "Store Format",
+    caption  = "Source: USDA Food Environment Atlas"
+  ) +
+  theme_bw() +
+  theme(legend.position = "top")
+```
+
+
+------------------------------------------------------------------------
+
+### SNAP Retailers
+
+- **Convenience stores make up the largest share of SNAP retailers.**
+  - Convenience stores account for 47.5% of active U.S. SNAP-authorized locations in 2023
+  - Because SNAP access relies heavily on convenience stores, shoppers may frequently rely on convenience and small-format stores for their groceries.
+
+```{r}
+#| label: fig-snap-store-types
+#| fig-cap: "share of active SNAP-authorized retailers in the US by store type"
+Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(
+    !is.na(Region),
+    !is.na(Store_Type),
+    auth_yr <= 2023 & (is.na(close_yr) | close_yr >= 2023)
+  ) |>
+  count(Store_Type, sort = TRUE) |>
+  mutate(
+    pct = n / sum(n),
+    Store_Type = fct_lump_n(Store_Type, n = 10, w = n, other_level = "Other Store Types")
+  ) |>
+  group_by(Store_Type) |>
+  summarise(n = sum(n), pct = sum(pct), .groups = "drop") |>
+  ggplot(aes(x = n, y = fct_reorder(Store_Type, n))) +
+  geom_col(fill = "#2b5c8f", width = 0.72) +
+  geom_text(
+    aes(label = scales::percent(pct, accuracy = 0.1)),
+    hjust = -0.15,
+    size = 3.5
+  ) +
+  scale_x_continuous(
+    labels = scales::comma,
+    expand = expansion(mult = c(0, 0.15))
+  ) +
+  labs(
+    title = "Composition of Active SNAP-Authorized Retailers by Store Type",
+    x = "Number of Active SNAP Stores",
+    y = "Store Type"
+  )
+```
+
+- **New authorizations surge during periods of uncertainty and climb again after 2018.**
+  - Nationally, new SNAP authorizations spike sharply around the financial crisis of 2008 peaking around 2009–2010 with \~38K new authorizations and one of the lowest years of closures
+  - In recent years both new authorizations and closures have been trending up at a similar rate.
+
+```{r}
+#| label: fig-snap-turnover
+#| fig-cap: "Annual counts of newly authorized SNAP retailers compared to deauthorizations and store closures."
+openings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(auth_yr >= 2005, auth_yr <= 2024) |>
+  count(Year = auth_yr, name = "Stores") |>
+  mutate(Event = "New Authorizations")
+
+closings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(close_yr >= 2005, close_yr <= 2024) |>
+  count(Year = close_yr, name = "Stores") |>
+  mutate(Event = "Deauthorizations / Closures")
+
+snap_national_trends <- bind_rows(openings, closings)
+
+ggplot(snap_national_trends, aes(x = Year, y = Stores, color = Event)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  scale_color_viridis_d(end = 0.6) +
+  labs(
+    title    = "SNAP Retailers Over Time",
+    x        = "Year",
+    y        = "Number of SNAP Retailers",
+    caption  = "Source: USDA Historical SNAP Retailer Locator Data"
+  ) +
+  theme_bw() +
+  theme(legend.position = "top")
+```
+
+- **Regional trends look similar when put on their own scale, where we can see strong peaks around 2008. However, their trends following that point are where we see some differences.**
+
+  - For example, it appears that the Western region may have been impacted by some event in 2014, with a larger increase in new authorizations relative to its counts than other regions.
+
+- **When each region is placed on the same scale, the true scope of the Southern region having the most SNAP retailers is shown.**
+
+```{r}
+#| label: fig-snap-turnover-region1
+#| fig-cap: "Annual counts of newly authorized SNAP retailers compared to deauthorizations and store closures across U.S."
+openings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(auth_yr >= 2005, auth_yr <= 2024) |>
+  count(Region, Year = auth_yr, name = "Stores") |>
+  mutate(Event = "New Authorizations (Openings)")
+
+closings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(close_yr >= 2005, close_yr <= 2024) |>
+  count(Region, Year = close_yr, name = "Stores") |>
+  mutate(Event = "Deauthorizations (Closings)")
+
+snap_region_trends <- bind_rows(openings, closings) |>
+  mutate(Region = factor(Region, levels = c("South", "North Central", "Northeast", "West")))
+
+ggplot(snap_region_trends, aes(x = Year, y = Stores, color = Event)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ Region, ncol = 2, scales = "free_y") +
+  scale_color_viridis_d(end = 0.6) +
+  labs(
+    title    = "SNAP Retailer Openings vs. Closings Across U.S. DIfferent Scales",
+    subtitle = "Annual count of newly authorized SNAP locations vs. store exits; ordered by total retailer volume",
+    x        = "Year",
+    y        = "Number of SNAP Retailers",
+    color    = "",
+    caption  = "Source: USDA Historical SNAP Retailer Locator Data"
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "top",
+    strip.text      = element_text(face = "bold")
+  )
+```
+
+```{r}
+#| label: fig-snap-turnover-region2
+#| fig-cap: "Annual counts of newly authorized SNAP retailers compared to deauthorizations and store closures across U.S Same Scale"
+
+openings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(auth_yr >= 2005, auth_yr <= 2024) |>
+  count(Region, Year = auth_yr, name = "Stores") |>
+  mutate(Event = "New Authorizations (Openings)")
+
+closings <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(close_yr >= 2005, close_yr <= 2024) |>
+  count(Region, Year = close_yr, name = "Stores") |>
+  mutate(Event = "Deauthorizations (Closings)")
+
+snap_region_trends <- bind_rows(openings, closings) |>
+  mutate(Region = factor(Region, levels = c("South", "North Central", "Northeast", "West")))
+
+ggplot(snap_region_trends, aes(x = Year, y = Stores, color = Event)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 1.5) +
+  facet_wrap(~ Region, ncol = 2) +
+  scale_color_viridis_d(end = 0.6) +
+  labs(
+    title    = "SNAP Retailer Openings vs. Closings Across U.S. Census Regions Same Scale",
+    x        = "Year",
+    y        = "Number of SNAP Retailers",
+    caption  = "Source: USDA Historical SNAP Retailer Locator Data"
+  ) +
+  theme_bw() +
+  theme(
+    legend.position = "top",
+    strip.text      = element_text(face = "bold")
+  )
+```
+
+------------------------------------------------------------------------
+
+### SNAP VS Food Insecurity
+
+- **Slight positive linear trend between food insecurity and SNAP retailer density**
+
+  - Across counties, the red trend line slopes gently upward. However, while higher-insecurity counties generally have slightly more SNAP-authorized locations per capita the wide vertical scatter shows substantial county-to-county variation at every food insecurity level.
+
+
+```{r}
+snap_counts <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(
+    auth_dt <= as.Date("2020-12-31"),
+    is.na(end_dt) | end_dt >= as.Date("2018-01-01")
+  ) |>
+  count(State_Clean, County_Clean, name = "n_snap_locations")
+```
+
+```{r}
+pop_2019 <- census_data_county_2009_2024 |>
+  filter(year == 2019) |> 
+  select(State_Clean, County_Clean, population)
+```
+
+```{r}
+food_snap_scaled <- county_data_food_environment |>
+  select(State_Clean, County_Clean, FOODINSEC_18_20) |>
+  inner_join(
+    snap_counts,
+    by = c("State_Clean", "County_Clean")
+  ) |>
+  left_join(
+    pop_2019,
+    by = c("State_Clean", "County_Clean")
+  ) |>
+  mutate(
+    snap_per_10k = (n_snap_locations / population) * 10000
+  )
+```
+
+```{r}
+#| label: fig-snap-food-insec
+#| fig-cap: "Relationship between county-level food insecurity rates and SNAP retailer density"
+#| message: false
+food_snap_scaled |>
+  filter(FOODINSEC_18_20 >= 0, !is.na(snap_per_10k)) |>
+  ggplot(aes(x = FOODINSEC_18_20, y = snap_per_10k)) +
+  geom_point(position = position_jitter(width = 0.08, height = 0, seed = 42), alpha = 0.35, color = "dodgerblue") +
+  geom_smooth(method = "lm", color = "firebrick", fill = "firebrick", alpha = 0.15) +
+  scale_color_viridis_d() +
+  labs(
+    x = "Food Insecurity Rate %",
+    y = "SNAP Locations (per 10,000 Residents)",
+    title = "SNAP Retailer Density vs. Food Insecurity Rate",
+    caption = "Sources: USDA Food Environment Atlas, USDA SNAP Retailer Locator, U.S. Census"
+  ) 
+```
+
+```{r}
+state_snap_18_20 <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(
+    auth_dt <= as.Date("2020-12-31"),
+    is.na(end_dt) | end_dt >= as.Date("2018-01-01")
+  ) |>
+  count(State_Clean, name = "n_snap_18_20")
+
+state_snap_21_23 <- Historical_SNAP_Retailer_Locator_Data_2005_2025 |>
+  filter(
+    auth_dt <= as.Date("2023-12-31"),
+    is.na(end_dt) | end_dt >= as.Date("2021-01-01")
+  ) |>
+  count(State_Clean, name = "n_snap_21_23")
+```
+
+```{r}
+state_change <- county_data_food_environment |>
+  distinct(State_Clean, CH_FOODINSEC_20_23, CH_VLFOODSEC_20_23) |>
+  filter(CH_FOODINSEC_20_23 > -100) |>
+  left_join(state_snap_18_20, by = "State_Clean") |>
+  left_join(state_snap_21_23, by = "State_Clean") |>
+  mutate(
+    pct_change_snap = ((n_snap_21_23 - n_snap_18_20) / n_snap_18_20) * 100
+  )
+```
+- **Mixed state performance in keeping pace with rising food insecurity**
+
+  - States keeping pace (top-right quadrant): States such as MT, OK, ID, TX, and IA saw positive percentage growth in SNAP-authorized locations alongside rising food insecurity. This means they expanded as need grew
+
+  - States falling behind (bottom-right quadrant): States such as FL, LA, HI, VT, NH, CA, SC, and MI experienced rising food insecurity at the same time their SNAP-authorized retailer count shrank. Indicating that these states are not keeping up with food insecurity needs.
+
+  - States staying ahead/shrinking to demand (bottom-left & top-left quadrants): This is a smaller pool of states made up of states such as NC, KS, CO, TN, and AK. They all see lower rates of food insecurity and take two different routes. Some are shrinking the number of SNAP-authorized locations to meet the lower food insecurity rates, while other states are continuing to see new authorizations despite the lowering food insecurity.
+```{r}
+#| label: fig-foodIns_Snap_Growth
+#| fig-cap: ""
+
+state_change |>
+  filter(!is.na(pct_change_snap)) |>
+  ggplot(aes(x = CH_FOODINSEC_20_23, y = pct_change_snap, label = State_Clean)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray60") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "gray60") +
+  geom_point(color = "dodgerblue", size = 2.5, alpha = 0.85) +
+  geom_text(vjust = -0.6, size = 3, check_overlap = TRUE) +
+  labs(
+    x = "Change in Food Insecurity (Percentage Points, 2018-20 to 2021-23)",
+    y = "Change in SNAP-Authorized Locations (%)",
+    title = "Statewide SNAP & Food Insecurity Growth",
+    caption = "Sources: USDA Food Environment Atlas, USDA SNAP Retailer Locator"
+  ) +
+  theme_minimal()
+```
+
+## 4. Food Insecurity Modeling
+
+#### Validating Assumptions
+
+- **Random Sample:** Given that this is state-level data, it isn't necessarily random. However, the methods of sampling for the data points for this information would be representative of the population of those states. This assumption is relatively met.
+- **Normality of the Errors:** This assumption is met given that the points along the Normal Q-Q plot are fairly straight and diagonal with a minor tail.
+- **Homoskedasticity:** The residuals vs. fitted plot shows some possible spread. However, this could be due to the low number of sample points. We will say this is met, however it is questionable and could go either way.
+- **Independence of Fitted Values and Errors:** This assumption is met given that the residuals vs. fitted plot shows a random scatter of points above and below $0$ with no systematic pattern.
+- **Linearity:** This assumption is met given that the Residuals vs. Fitted plot shows no distinct pattern and the blue smoothing curve stays close to $0$.
+
+Although there could be some scrutiny due to some possible assumption violations like with homoskedasticity. We will proceed with the model for the sake of the problem.
+
+```{r}
+#| warning: false
+census_county_2022 <- census_data_county_2009_2024 |>
+  filter(year == 2022) |>
+  mutate(
+    poverty_rate_pct = prop_poverty * 100,
+    pop_k            = population / 1000
+  ) |>
+  select(
+    geoid,
+    population,
+    pop_k,
+    poverty_rate_pct
+  )
+
+state_food_insec_df <- county_data_food_environment |>
+  filter(!is.na(Region)) |>
+  inner_join(census_county_2022, by = c("FIPS" = "geoid")) |>
+  mutate(
+    state_fips            = str_sub(FIPS, 1, 2),
+    grocery_stores_per_1k = coalesce(GROCPTH20,  GROC20  / pop_k, 0),
+    conv_stores_per_1k    = coalesce(CONVSPTH20, CONVS20 / pop_k, 0),
+    food_banks_21         = replace_na(FOOD_BANKS21, 0)
+  ) |>
+  group_by(state_fips, Region) |>
+  summarise(
+    # State-level variables (*)
+    food_insec_21_23       = first(na.omit(FOODINSEC_21_23)),
+    snap_participation_pct = first(na.omit(PCT_SNAP22)),
+    summer_food_pct        = first(na.omit(PCT_SFSP21)),
+    school_breakfast_pct   = first(na.omit(PCT_SBP21)),
+    # County-level variables aggregated to state level
+    poverty_rate_pct       = weighted.mean(poverty_rate_pct, population, na.rm = TRUE),
+    grocery_stores_per_1k  = weighted.mean(grocery_stores_per_1k, population, na.rm = TRUE),
+    conv_stores_per_1k     = weighted.mean(conv_stores_per_1k, population, na.rm = TRUE),
+    food_banks_mean        = mean(food_banks_21, na.rm = TRUE),
+    snap_stores_per_1k     = weighted.mean(SNAPSPTH23, population, na.rm = TRUE),
+    .groups                = "drop"
+  ) |>
+  drop_na()
+
+model_state_food_insec <- lm(
+  food_insec_21_23 ~ poverty_rate_pct + grocery_stores_per_1k + conv_stores_per_1k +
+    food_banks_mean + snap_participation_pct  +
+    snap_stores_per_1k + summer_food_pct + school_breakfast_pct,
+  data = state_food_insec_df
+)
+```
+
+```{r}
+#| warning: false
+autoplot(model_state_food_insec, label.repel = TRUE)
+autoplot(model_state_food_insec, which = 4, label.repel = TRUE)@plots[[1]]
+vif_plot(model_state_food_insec)
+```
+
+------------------------------------------------------------------------
+
+#### Model estimates
+
+- **Poverty rate (%)**: For every 1 percentage-point increase in poverty rate, the predicted food insecurity rate increases by about 0.78 percentage points, holding all else constant.
+- **Convenience stores per 1,000 people**: Estimated decrease of 2.3 percentage points in food insecurity, but not significant.
+- **SNAP participation (%)**: Estimated decrease of 0.10 percentage points for each 1 percentage-point increase, but not significant.
+- **Summer food (%)**: Estimated decrease of 0.06 percentage points, but not significant.
+- **School breakfast (%)**: Estimated increase of 0.02 percentage points, but not significant.
+
+```{r}
+model_state_food_insec |>
+  tbl_regression(intercept = TRUE) |>
+  add_vif() |>
+  add_glance_source_note(include = c(r.squared, adj.r.squared, AIC, BIC, nobs))
+```
+
+------------------------------------------------------------------------
+
+## 5. Permutation/Randomization Test
+
+### Hypothesis
+
+$$H_0: \mu_R = \mu_D$$
+
+$$H_a: \mu_R \neq \mu_D$$
+
+where $\mu_R$ is the average state-level household food insecurity rate (2021–2023) for states in which the Republican Party won the popular vote in the 2020 presidential election, and $\mu_D$ is the average state-level household food insecurity rate (2021–2023) for states in which the Democratic Party won the popular vote.
+
+```{r}
+#| include: false
+url <- "https://raw.githubusercontent.com/tonmcg/US_County_Level_Election_Results_08-20/master/2020_US_County_Level_Presidential_Results.csv"
+election2020 <- read_csv(url)
+
+elections_clean <- election2020 |>
+  mutate(
+    State_Clean = state.abb[match(str_trim(state_name), state.name)]  ) |>
+  filter(State_Clean %in% state.abb) |>
+
+  group_by(State_Clean) |>
+  summarise(
+    votes_gop = sum(votes_gop, na.rm = TRUE),
+    votes_dem = sum(votes_dem, na.rm = TRUE)
+  ) |>
+  mutate(
+    Party_Winner = ifelse(votes_gop > votes_dem, "Republican", "Democratic")
+  )
+
+state_inference_df <- county_data_food_environment |>
+  group_by(State_Clean) |>
+  summarise(Food_Insec_Pct = first(na.omit(FOODINSEC_21_23)), .groups = "drop") |>
+  inner_join(elections_clean, by = "State_Clean") |>
+  mutate(Party_Winner = fct_relevel(Party_Winner, "Republican", "Democratic")) |>
+  drop_na(Food_Insec_Pct, Party_Winner)
+```
+
+```{r}
+#| label: boxplot-food-insecurity
+#| fig-cap: "Distribution of 2021–2023 state household food insecurity rates by 2020 presidential election winner."
+
+state_inference_df |>
+  ggplot(aes(x = Party_Winner, y = Food_Insec_Pct, fill = Party_Winner)) +
+  stat_boxplot(geom = "errorbar", width = 0.2, coef = 1.5) +
+  geom_boxplot(width = 0.5, coef = 1.5, outlier.shape = 8) +
+  stat_summary(fun = "mean", geom = "point", shape = 23, fill = "black", color = "white", size = 3) +
+  scale_fill_manual(values = c("Republican" = "#D55E00", "Democratic" = "#0072B2")) +
+  coord_flip() +
+  labs(
+    x = "2020 Presidential Winner",
+    y = "State Food Insecurity Rate (%, 2021–2023)",
+    title = "Comparison of State Food Insecurity by 2020 Election Winner"
+  ) +
+  theme_bw() +
+  theme(legend.position = "none")
+```
+
+### T-Test
+
+```{r}
+#| label: welch-ttest
+#| 
+ttest_result <- t.test(
+  formula = Food_Insec_Pct ~ Party_Winner,
+  data = state_inference_df,
+  alternative = "two.sided"
+)
+
+ttest_result |>
+  broom::tidy() |>
+  flextable() |>
+  colformat_double(digits = 3) |>
+  set_formatter(p.value = function(x) {format.pval(x, digits = 3)}) |>
+  set_caption("Results of two-sample t-test comparing 2021–2023 state household food insecurity rates between Republican-won and Democratic-won states.") |>
+  autofit() |>
+  fit_to_width(max_width = 7)
+```
+
+### T-Test Check Equal-Variance Assumption
+
+The group variances are not equal so the equal-variance assumption is not met.
+
+```{r}
+#| label: group-summary
+
+state_inference_df |>
+  group_by(Party_Winner) |>
+  summarize(
+    Mean = mean(Food_Insec_Pct),
+    n = n(),
+    SD = sd(Food_Insec_Pct),
+    Variance = var(Food_Insec_Pct)
+  ) |>
+  flextable() |>
+  colformat_double(digits = 3) |>
+  autofit()
+```
+
+```{r}
+#| label: permutation-test
+
+set.seed(1994)
+n_permutations <- 20000
+permutation_statistics <- vector(length = n_permutations)
+
+for (p in 1:n_permutations) {
+  permutation_statistics[p] <- t.test(
+    formula = Food_Insec_Pct ~ Party_Winner,
+    alternative = "greater",
+    data = state_inference_df |>
+      mutate(Party_Winner = sample(Party_Winner, replace = FALSE))
+  ) |>
+    broom::tidy() |>
+    pull(statistic)
+}
+```
+
+### T-Test Null Distribution Histogram & Randomization
+
+```{r}
+#| label: permutation-histogram
+#| fig-cap: "Randomization test comparing 2021–2023 state food insecurity rates by 2020 presidential election winner."
+
+tibble(value = permutation_statistics) |>
+  ggplot(aes(x = value)) +
+  geom_histogram(color = "white") +
+  geom_vline(xintercept = quantile(permutation_statistics, 0.95), color = "firebrick") +
+  geom_vline(xintercept = ttest_result$statistic, color = "dodgerblue", linetype = "dotted") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.05))) +
+  labs(
+    title = "Randomization Test Null Distribution",
+    x = "Test Statistic",
+    y = "Frequency"
+  ) +
+  theme_bw()
+```
+
+```{r}
+#| label: permutation-pvalue
+table(permutation_statistics >= ttest_result$statistic)
+mean(permutation_statistics >= ttest_result$statistic)
+```
+
+**Hypothesis Test Decision (**$\alpha = 0.05$**):** Reject the null hypothesis. The Welch t-test and the randomization test both show that food insecurity rates differed significantly between Republican won and Democratic won states. Although the group variances were quite different so that brings some doubt to the randomization test.
+
+## 6. Conclusions and main takeaways
+
+**Modeling Results**
+
+- The multiple linear regression model explained about 65% of the variation in food insecurity rates across states.
+
+- Poverty was the only statistically significant predictor of food insecurity in the model.
+
+- Food banks, SNAP participation, and summer food programs showed negative estimated effects, suggesting they may help reduce food insecurity, but these relationships were not statistically significant.
+
+**Store Density and Food Availability**
+
+- Food insecurity differs across regions and especially across states. A deeper geographical analysis would be needed to properly understand the environment that each state is dealing with.
+
+- Simply having more SNAP-authorized retailers does not appear to guarantee lower food insecurity. - The types of stores available may matter more than the total number of stores.
+
+**SNAP Retailer Growth**
+
+- SNAP retailer growth tended to increase during periods of economic hardship
+
+- Some states experienced retailer growth while food insecurity increased, suggesting that expanding retailer availability alone may not be enough to reduce food insecurity.
+
+**Election Analysis**
+
+- States won by the Republican candidate in the 2020 presidential election had higher average food insecurity rates than states won by the Democratic candidate.
+
+- However, the lack of equal variance is too large to ignore in this case.
